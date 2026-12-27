@@ -9,12 +9,16 @@ import os
 import shutil
 import socket
 import subprocess
+import sys
 import time
 
 
 def _find_adb() -> str:
+    bundle_dir = getattr(sys, "_MEIPASS", "")
     candidates = [
         os.environ.get("ADB"),
+        os.path.join(bundle_dir, "platform-tools", "adb.exe") if bundle_dir else None,
+        os.path.join(os.path.dirname(sys.executable), "platform-tools", "adb.exe"),
         shutil.which("adb"),
         r"C:\platform-tools\adb.exe",
         os.path.expanduser(r"~\AppData\Local\Android\Sdk\platform-tools\adb.exe"),
@@ -26,6 +30,7 @@ def _find_adb() -> str:
 
 
 ADB_PATH: str | None = None
+_CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def _adb_path() -> str:
@@ -46,12 +51,16 @@ class MonkeyInput:
         self._io = None
 
     def _adb(self, *args: str):
-        return subprocess.run(
-            [_adb_path(), *args],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=10,
-        )
+        try:
+            return subprocess.run(
+                [_adb_path(), *args],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+                creationflags=_CREATE_NO_WINDOW,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
 
     def start(self, timeout: float = 5.0):
         if self._sock is not None:
@@ -65,6 +74,7 @@ class MonkeyInput:
             [_adb_path(), "shell", "monkey", "--port", str(self.port)],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            creationflags=_CREATE_NO_WINDOW,
         )
 
         deadline = time.monotonic() + timeout

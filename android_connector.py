@@ -4,12 +4,21 @@
 позволяет тестировать математику решателя без устройства.
 """
 
+import os
+
 import cv2
 import numpy as np
 from ppadb.client import Client as AdbClient
 
 _client = None
 _device = None
+
+
+def reset_connection():
+    """Сбросить кэш подключения (например, перед новой проверкой устройства)."""
+    global _client, _device
+    _client = None
+    _device = None
 
 
 def get_device():
@@ -24,7 +33,16 @@ def get_device():
                 "Android-устройство не найдено. Подключите телефон по USB, "
                 "включите отладку по USB и проверьте `adb devices`."
             )
-        _device = devices[0]
+        wanted = os.environ.get("ANDROID_SERIAL")
+        if wanted:
+            for candidate in devices:
+                if candidate.serial == wanted:
+                    _device = candidate
+                    break
+            if _device is None:
+                raise RuntimeError(f"Устройство {wanted} не найдено. Переподключите кабель USB.")
+        else:
+            _device = devices[0]
     return _device
 
 

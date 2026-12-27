@@ -198,7 +198,12 @@ TAP_SETTLE = 0.12    # пауза после пачки тапов перед п
 REWARD_SETTLE = 0.15 # пауза после нажатия кнопки награды до нового поля
 
 
-def farm_by_stars(target_stars: int, mult: float = 1.0):
+def farm_by_stars(target_stars: int, mult: float = 1.0, log=print, stop_event=None, progress=None):
+    """Фармит звёзды, пока не наберётся target_stars или не будет выставлен stop_event.
+
+    log(msg) вызывается для каждой строки прогресса (GUI передаёт сюда очередь).
+    Возвращает словарь с итогами: earned, rounds, elapsed, stopped.
+    """
     earned_stars = 0.0
     round_num = 0
     farm_start = time.perf_counter()
@@ -207,20 +212,31 @@ def farm_by_stars(target_stars: int, mult: float = 1.0):
     awaiting_board = False  # уже нажали кнопку награды и ждём отрисовки нового поля
     controller = MonkeyInput()
 
+    def stopped() -> bool:
+        return stop_event is not None and stop_event.is_set()
+
+    def pause(seconds: float):
+        if stop_event is not None:
+            stop_event.wait(seconds)
+        else:
+            time.sleep(seconds)
+
     try:
         controller.start()
-        print("Monkey input готов: тапы идут без запуска `adb shell input` на каждый клик.")
+        log("Monkey input готов: тапы идут без запуска `adb shell input` на каждый клик.")
 
-        while earned_stars < target_stars:
+        while earned_stars < target_stars and not stopped():
             start_time = time.perf_counter()
             if parsed is None:
                 parsed = read_board(get_screenshot_cv(), known_mode)
+            if stopped():
+                break
 
             if parsed is None:
                 # Закрываем случайное всплывающее окно ("Вы уверены, что хотите сдаться?")
-                print("[ВОССТАНОВЛЕНИЕ] Экран перекрыт или не распознан, нажимаю Назад...")
+                log("[ВОССТАНОВЛЕНИЕ] Экран перекрыт или не распознан, нажимаю Назад...")
                 get_device().shell("input keyevent 4")
-                time.sleep(0.25)
+                pause(0.25)
                 parsed = None
                 continue
 
@@ -230,12 +246,12 @@ def farm_by_stars(target_stars: int, mult: float = 1.0):
                 # Та же кнопка сразу выдаёт новое поле.
                 if awaiting_board:
                     # Кадр оказался старым/промежуточным — не жмём кнопку второй раз.
-                    time.sleep(0.1)
+                    pause(0.1)
                     parsed = None
                     continue
                 controller.tap(BUTTON_X, BUTTON_Y)
                 awaiting_board = True
-                time.sleep(REWARD_SETTLE)
+                pause(REWARD_SETTLE)
                 parsed = None
                 continue
 
@@ -247,19 +263,23 @@ def farm_by_stars(target_stars: int, mult: float = 1.0):
             taps_list = solve_puzzle_optimal(tile_grid, max_color)
             unsolved = [(idx, t.color) for idx, t in enumerate(tile_grid) if t.color != 0]
             if unsolved:
-                print(f"[ОШИБКА] Математическое решение не сошлось ({mode_name}): {unsolved}")
-                return
+                raise RuntimeError(f"Математическое решение не сошлось ({mode_name}): {unsolved}")
+
+            if stopped():
+                break
 
             total_taps = sum(t[2] for t in taps_list)
             if total_taps > 0:
                 controller.tap_many(taps_list)
-                time.sleep(TAP_SETTLE)
+                pause(TAP_SETTLE)
+                if stopped():
+                    break
 
                 # Проверяем перед нажатием кнопки награды, все ли стрелки встали вверх.
                 verify_parsed = read_board(get_screenshot_cv(), known_mode)
                 if verify_parsed is None or any(t.color != 0 for t in verify_parsed[1]):
                     # Не делаем лишний скриншот: уже есть свежий кадр с остатком — решаем его.
-                    print("[ПОВТОР] Часть тапов не дошла, добиваю остаток...")
+                    log("[ПОВТОР] Часть тапов не дошла, добиваю остаток...")
                     parsed = verify_parsed
                     continue
 
@@ -271,27 +291,52 @@ def farm_by_stars(target_stars: int, mult: float = 1.0):
                 left_stars = max(0.0, target_stars - earned_stars)
                 eta_str = format_eta(left_stars / stars_per_sec) if left_stars > 0 else "0м 00с"
 
-                print(
+                log(
                     f"Раунд {round_num} [{mode_name}]: {elapsed:.2f}с ({total_taps} тапов, "
                     f"{total_taps / max(elapsed, 1e-9):.0f} тап/с) | "
                     f"Накоплено: {earned_stars:.0f}/{target_stars} ★ | "
                     f"Скорость: {stars_per_sec:.1f} ★/с | Осталось: {eta_str}"
                 )
+                if progress is not None:
+                    progress({
+                        "earned": earned_stars,
+                        "target": target_stars,
+                        "rounds": round_num,
+                        "round_elapsed": elapsed,
+                        "taps": total_taps,
+                        "mode": mode_name,
+                        "session_elapsed": wall,
+                        "session_rate": stars_per_sec,
+                        "eta_seconds": (left_stars / stars_per_sec) if left_stars > 0 else 0.0,
+                        "eta": eta_str,
+                    })
 
             if earned_stars < target_stars:
+                if stopped():
+                    break
                 controller.tap(BUTTON_X, BUTTON_Y)
                 awaiting_board = True
-                time.sleep(REWARD_SETTLE)
+                pause(REWARD_SETTLE)
                 parsed = None
 
-        total_time = format_eta(time.perf_counter() - farm_start).lstrip("~")
-        print(
-            f"\nЦель достигнута! Нафармлено {earned_stars:.0f} ★ за {round_num} раундов ({total_time}), "
-            f"средняя скорость {earned_stars / (time.perf_counter() - farm_start):.1f} ★/с."
-        )
+        elapsed = time.perf_counter() - farm_start
+        cancelled = stopped() and earned_stars < target_stars
+        if cancelled:
+            log(f"Остановлено. Нафармлено: {earned_stars:.0f}/{target_stars} ★.")
+        else:
+            total_time = format_eta(elapsed).lstrip("~")
+            log(
+                f"\nЦель достигнута! Нафармлено {earned_stars:.0f} ★ за {round_num} раундов ({total_time}), "
+                f"средняя скорость {earned_stars / max(elapsed, 1e-9):.1f} ★/с."
+            )
+        return {"earned": earned_stars, "rounds": round_num, "elapsed": elapsed,
+                "stopped": cancelled, "target": target_stars}
 
     except KeyboardInterrupt:
-        print(f"\nОстановлено вручную. Нафармлено: {earned_stars:.0f}/{target_stars} ★.")
+        elapsed = time.perf_counter() - farm_start
+        log(f"\nОстановлено вручную. Нафармлено: {earned_stars:.0f}/{target_stars} ★.")
+        return {"earned": earned_stars, "rounds": round_num, "elapsed": elapsed,
+                "stopped": True, "target": target_stars}
     finally:
         controller.stop()
 
