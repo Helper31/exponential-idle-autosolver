@@ -125,8 +125,9 @@ def build_circle_masks(image_shape: tuple[int, int], circles: list[list]) -> lis
     return cached
 
 # Средняя яркость кружка для состояний 1..5 (BGR-серый).
-# Значения сняты с реальных скриншотов 1080x2408; соседние классы отличаются
-# примерно на 13, поэтому классифицируем по ближайшему центру, а не округлением.
+# Значения сняты с реальных скриншотов 1080x2408 и 606x1280 и остаются пригодными
+# для масштабированных кадров; соседние классы отличаются примерно на 13,
+# поэтому классифицируем по ближайшему центру, а не округлением.
 # Состояние 0 (стрелка вверх) особое: на обычном поле тёмный кружок ~28,
 # а на экране победы ВСЕ кружки подсвечиваются до ~35. Поэтому всё, что
 # темнее 37, считаем нулём: это покрывает и обычные тёмные плитки, и победу.
@@ -184,6 +185,63 @@ def read_board(image: np.ndarray, mode: int | None = None) -> tuple[int, list[Ti
     masks = build_circle_masks(image.shape[:2], sorted_circles)
     return detect_mode_and_grid_fast(image, masks, mode)
 
+
+def locate_action_button(image: np.ndarray) -> tuple[int, int] | None:
+    """Находит центр нижней кнопки («Я сдаюсь!» / «Отлично! Получено … звёзд.»).
+
+    Кнопка — широкая невысокая рамка с закруглёнными углами в нижней части экрана.
+    Ищем её связную компоненту по яркости относительно фона, поэтому координаты
+    не зависят от разрешения и плотности экрана. Возвращает (x, y) для тапа.
+    """
+    if image.ndim == 3:
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    else:
+        gray = image
+    height, width = gray.shape[:2]
+    y0 = int(height * 0.60)
+    roi = gray[y0:]
+    if roi.size == 0:
+        return None
+
+    # Рамка кнопки светлее тёмного фона примерно на 15-20 уровней.
+    baseline = float(np.median(roi))
+    mask = (roi > baseline + 6).astype(np.uint8)
+    count, _, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
+
+    best = None
+    for i in range(1, count):
+        x, y, box_w, box_h, area = map(int, stats[i])
+        if box_w < width * 0.35:
+            continue
+        if box_h < height * 0.015 or box_h > height * 0.20:
+            continue
+        aspect = box_w / max(box_h, 1)
+        if not (3.5 <= aspect <= 10.0):
+            continue
+        fill = area / max(box_w * box_h, 1)
+        if fill > 0.25:  # рамка полая; сплошные панели и плашки не подходят
+            continue
+        center_x = (x + box_w / 2) / width
+        center_y = (y0 + y + box_h / 2) / height
+        if not (0.25 < center_x < 0.65 and center_y > 0.65):
+            continue
+        if best is None or box_w > best[0]:
+            best = (box_w, x + box_w / 2, y0 + y + box_h / 2)
+
+    if best is None:
+        return None
+    return int(round(best[1])), int(round(best[2]))
+
+
+def get_button_point(image: np.ndarray) -> tuple[int, int]:
+    """Центр кнопки из изображения, с запасным вариантом по относительным долям."""
+    point = locate_action_button(image)
+    if point is not None:
+        return point
+    height, width = image.shape[:2]
+    return int(round(width * 0.442)), int(round(height * 0.883))
+
+
 def format_eta(seconds: float) -> str:
     total_sec = max(0, int(round(seconds)))
     hours, rem = divmod(total_sec, 3600)
@@ -192,8 +250,6 @@ def format_eta(seconds: float) -> str:
         return f"~{hours}ч {mins:02d}м {secs:02d}с"
     return f"~{mins}м {secs:02d}с"
 
-BUTTON_X = 475   # центр нижней кнопки «Я сдаюсь!» / «Отлично! Получено ... звёзд.»
-BUTTON_Y = 2140  # для экрана 1080x2408
 TAP_SETTLE = 0.12    # пауза после пачки тапов перед проверочным скриншотом
 REWARD_SETTLE = 0.15 # пауза после нажатия кнопки награды до нового поля
 
@@ -210,6 +266,7 @@ def farm_by_stars(target_stars: int, mult: float = 1.0, log=print, stop_event=No
     known_mode = None  # запоминаем сложность, чтобы решённый Expert не принять за Hard
     parsed = None
     awaiting_board = False  # уже нажали кнопку награды и ждём отрисовки нового поля
+    button_point = None  # адаптивные координаты нижней кнопки под текущий экран
     controller = MonkeyInput()
 
     def stopped() -> bool:
@@ -228,7 +285,10 @@ def farm_by_stars(target_stars: int, mult: float = 1.0, log=print, stop_event=No
         while earned_stars < target_stars and not stopped():
             start_time = time.perf_counter()
             if parsed is None:
-                parsed = read_board(get_screenshot_cv(), known_mode)
+                photo = get_screenshot_cv()
+                parsed = read_board(photo, known_mode)
+                if parsed is not None:
+                    button_point = get_button_point(photo)
             if stopped():
                 break
 
@@ -249,7 +309,7 @@ def farm_by_stars(target_stars: int, mult: float = 1.0, log=print, stop_event=No
                     pause(0.1)
                     parsed = None
                     continue
-                controller.tap(BUTTON_X, BUTTON_Y)
+                controller.tap(*button_point)
                 awaiting_board = True
                 pause(REWARD_SETTLE)
                 parsed = None
@@ -314,7 +374,7 @@ def farm_by_stars(target_stars: int, mult: float = 1.0, log=print, stop_event=No
             if earned_stars < target_stars:
                 if stopped():
                     break
-                controller.tap(BUTTON_X, BUTTON_Y)
+                controller.tap(*button_point)
                 awaiting_board = True
                 pause(REWARD_SETTLE)
                 parsed = None

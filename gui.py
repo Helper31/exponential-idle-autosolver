@@ -25,8 +25,7 @@ from device_diagnostics import (
 from solver import farm_by_stars, format_eta, read_board
 
 APP_NAME = "Exponential Idle — автосолвер векторной головоломки"
-APP_VERSION = "1.0.0"
-SUPPORTED_SIZE = (1080, 2408)
+APP_VERSION = "1.1.0"
 
 # Тёмная палитра
 BG = "#111419"
@@ -112,13 +111,7 @@ def preflight(log) -> int:
         ) from exc
 
     height, width = image.shape[:2]
-    if (width, height) != SUPPORTED_SIZE:
-        raise UserError(
-            "Неподдерживаемое разрешение экрана",
-            f"Сейчас экран {width}×{height}. Эта версия настроена на 1080×2408.\n\n"
-            "Измените разрешение экрана телефона на 1080×2408 (или используйте "
-            "устройство с таким экраном) и попробуйте снова.",
-        )
+    log(f"Разрешение экрана: {width}×{height}. Распознаю поле…")
 
     board = read_board(image)
     if board is None:

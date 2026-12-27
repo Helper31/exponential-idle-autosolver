@@ -71,6 +71,12 @@ def tap_batch(taps: list[tuple[int, int, int]], delay: float = 0.01):
         get_device().shell("; ".join(commands))
 
 
-def restart_game(x: int = 475, y: int = 2140):
-    """Нажимает нижнюю кнопку «Я сдаюсь!» / «Отлично! Получено ... звёзд.»."""
+def restart_game():
+    """Нажимает нижнюю кнопку «Я сдаюсь!» / «Отлично! Получено ... звёзд.».
+
+    Точка нажатия определяется по текущему скриншоту, поэтому не зависит от разрешения.
+    """
+    from solver import get_button_point
+
+    x, y = get_button_point(get_screenshot_cv())
     get_device().shell(f"input tap {x} {y}")
