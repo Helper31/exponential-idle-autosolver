@@ -12,6 +12,8 @@ import subprocess
 import sys
 import time
 
+from i18n import t
+
 
 def _find_adb() -> str:
     bundle_dir = getattr(sys, "_MEIPASS", "")
@@ -26,7 +28,7 @@ def _find_adb() -> str:
     for candidate in candidates:
         if candidate and os.path.isfile(candidate):
             return candidate
-    raise FileNotFoundError("adb не найден. Укажите путь в переменной окружения ADB.")
+    raise FileNotFoundError(t("fast_input.adb_missing"))
 
 
 ADB_PATH: str | None = None
@@ -102,11 +104,11 @@ class MonkeyInput:
             time.sleep(0.05)
 
         self.stop()
-        raise RuntimeError(f"Monkey-сервер не запустился: {last_error}")
+        raise RuntimeError(t("fast_input.start_failed", error=last_error))
 
     def _check_ok(self, reply: bytes):
         if reply.strip() != b"OK":
-            raise RuntimeError(f"Monkey вернул неожиданный ответ: {reply!r}")
+            raise RuntimeError(t("fast_input.bad_reply", reply=reply))
 
     def tap(self, x: int, y: int, count: int = 1):
         for _ in range(count):

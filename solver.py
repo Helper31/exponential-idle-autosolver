@@ -4,6 +4,7 @@ import numpy as np
 
 from android_connector import get_device, get_screenshot_cv
 from fast_input import MonkeyInput
+from i18n import get_language, t
 from image_processing import find_circles, sort_circles_to_grid, expert_colors
 from tile import Tile, find_neighbours
 
@@ -246,6 +247,10 @@ def format_eta(seconds: float) -> str:
     total_sec = max(0, int(round(seconds)))
     hours, rem = divmod(total_sec, 3600)
     mins, secs = divmod(rem, 60)
+    if get_language() == "en":
+        if hours > 0:
+            return f"~{hours}h {mins:02d}m {secs:02d}s"
+        return f"~{mins}m {secs:02d}s"
     if hours > 0:
         return f"~{hours}ч {mins:02d}м {secs:02d}с"
     return f"~{mins}м {secs:02d}с"
@@ -280,7 +285,7 @@ def farm_by_stars(target_stars: int, mult: float = 1.0, log=print, stop_event=No
 
     try:
         controller.start()
-        log("Monkey input готов: тапы идут без запуска `adb shell input` на каждый клик.")
+        log(t("solver.monkey_ready"))
 
         while earned_stars < target_stars and not stopped():
             start_time = time.perf_counter()
@@ -294,7 +299,7 @@ def farm_by_stars(target_stars: int, mult: float = 1.0, log=print, stop_event=No
 
             if parsed is None:
                 # Закрываем случайное всплывающее окно ("Вы уверены, что хотите сдаться?")
-                log("[ВОССТАНОВЛЕНИЕ] Экран перекрыт или не распознан, нажимаю Назад...")
+                log(t("solver.recovery"))
                 get_device().shell("input keyevent 4")
                 pause(0.25)
                 parsed = None
@@ -323,7 +328,7 @@ def farm_by_stars(target_stars: int, mult: float = 1.0, log=print, stop_event=No
             taps_list = solve_puzzle_optimal(tile_grid, max_color)
             unsolved = [(idx, t.color) for idx, t in enumerate(tile_grid) if t.color != 0]
             if unsolved:
-                raise RuntimeError(f"Математическое решение не сошлось ({mode_name}): {unsolved}")
+                raise RuntimeError(t("solver.solve_failed", mode=mode_name, unsolved=unsolved))
 
             if stopped():
                 break
@@ -339,7 +344,7 @@ def farm_by_stars(target_stars: int, mult: float = 1.0, log=print, stop_event=No
                 verify_parsed = read_board(get_screenshot_cv(), known_mode)
                 if verify_parsed is None or any(t.color != 0 for t in verify_parsed[1]):
                     # Не делаем лишний скриншот: уже есть свежий кадр с остатком — решаем его.
-                    log("[ПОВТОР] Часть тапов не дошла, добиваю остаток...")
+                    log(t("solver.retry"))
                     parsed = verify_parsed
                     continue
 
@@ -349,13 +354,15 @@ def farm_by_stars(target_stars: int, mult: float = 1.0, log=print, stop_event=No
                 wall = time.perf_counter() - farm_start
                 stars_per_sec = earned_stars / wall
                 left_stars = max(0.0, target_stars - earned_stars)
-                eta_str = format_eta(left_stars / stars_per_sec) if left_stars > 0 else "0м 00с"
+                eta_str = format_eta(left_stars / stars_per_sec) if left_stars > 0 else t("status.zero_eta")
 
                 log(
-                    f"Раунд {round_num} [{mode_name}]: {elapsed:.2f}с ({total_taps} тапов, "
-                    f"{total_taps / max(elapsed, 1e-9):.0f} тап/с) | "
-                    f"Накоплено: {earned_stars:.0f}/{target_stars} ★ | "
-                    f"Скорость: {stars_per_sec:.1f} ★/с | Осталось: {eta_str}"
+                    t(
+                        "solver.round_log",
+                        round=round_num, mode=mode_name, elapsed=elapsed, taps=total_taps,
+                        tps=total_taps / max(elapsed, 1e-9), earned=earned_stars,
+                        target=target_stars, speed=stars_per_sec, eta=eta_str,
+                    )
                 )
                 if progress is not None:
                     progress({
@@ -382,29 +389,29 @@ def farm_by_stars(target_stars: int, mult: float = 1.0, log=print, stop_event=No
         elapsed = time.perf_counter() - farm_start
         cancelled = stopped() and earned_stars < target_stars
         if cancelled:
-            log(f"Остановлено. Нафармлено: {earned_stars:.0f}/{target_stars} ★.")
+            log(t("solver.stopped_log", earned=earned_stars, target=target_stars))
         else:
             total_time = format_eta(elapsed).lstrip("~")
-            log(
-                f"\nЦель достигнута! Нафармлено {earned_stars:.0f} ★ за {round_num} раундов ({total_time}), "
-                f"средняя скорость {earned_stars / max(elapsed, 1e-9):.1f} ★/с."
-            )
+            log(t(
+                "solver.goal_log", earned=earned_stars, rounds=round_num,
+                time=total_time, rate=earned_stars / max(elapsed, 1e-9),
+            ))
         return {"earned": earned_stars, "rounds": round_num, "elapsed": elapsed,
                 "stopped": cancelled, "target": target_stars}
 
     except KeyboardInterrupt:
         elapsed = time.perf_counter() - farm_start
-        log(f"\nОстановлено вручную. Нафармлено: {earned_stars:.0f}/{target_stars} ★.")
+        log(t("solver.manual_stop_log", earned=earned_stars, target=target_stars))
         return {"earned": earned_stars, "rounds": round_num, "elapsed": elapsed,
                 "stopped": True, "target": target_stars}
     finally:
         controller.stop()
 
 if __name__ == "__main__":
-    raw_stars = input("Сколько звёзд нужно нафармить? (Enter = 500): ").strip()
+    raw_stars = input(t("solver.prompt_target")).strip()
     target = int(raw_stars) if raw_stars.isdigit() and int(raw_stars) > 0 else 500
 
-    raw_mult = input("Ваш множитель звёзд от dt (Enter = 1.0, если дают ровно 14 и 25 ★): ").strip().replace(",", ".")
+    raw_mult = input(t("solver.prompt_mult")).strip().replace(",", ".")
     multiplier = float(raw_mult) if raw_mult else 1.0
 
     farm_by_stars(target, multiplier)

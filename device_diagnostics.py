@@ -7,6 +7,7 @@ import subprocess
 from dataclasses import dataclass
 
 from fast_input import _adb_path
+from i18n import t
 
 PACKAGE = "com.conicgames.exponentialidle"
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -53,19 +54,11 @@ def adb_run(args: list[str], *, serial: str | None = None,
             creationflags=_CREATE_NO_WINDOW,
         )
     except FileNotFoundError as exc:
-        raise AdbCommandError(
-            "ADB не найден. Переустановите программу или установите Android SDK "
-            "Platform-Tools и добавьте adb.exe в PATH.",
-            "adb_missing",
-        ) from exc
+        raise AdbCommandError(t("diag.adb_missing_message"), "adb_missing") from exc
     except subprocess.TimeoutExpired as exc:
-        raise AdbCommandError(
-            f"ADB не ответил за {timeout:.0f} секунд. Переподключите кабель USB "
-            "и попробуйте ещё раз.",
-            "adb_timeout",
-        ) from exc
+        raise AdbCommandError(t("diag.adb_timeout_message", seconds=timeout), "adb_timeout") from exc
     except OSError as exc:
-        raise AdbCommandError(f"Не удалось запустить ADB: {exc}", "adb_start_failed") from exc
+        raise AdbCommandError(t("diag.adb_start_failed_message", error=exc), "adb_start_failed") from exc
 
 
 def parse_devices(output: str) -> list[DeviceInfo]:
@@ -84,79 +77,55 @@ def parse_devices(output: str) -> list[DeviceInfo]:
 def diagnose_connection() -> CheckResult:
     """Поднимает adb-сервер и объясняет, почему телефон не готов к работе."""
     try:
-        adb_path = _adb_path()
-    except FileNotFoundError as exc:
-        return CheckResult(False, "adb_missing", "ADB не найден", str(exc))
+        _adb_path()
+    except FileNotFoundError:
+        return CheckResult(False, "adb_missing", t("diag.adb_missing_title"), t("diag.adb_missing_message"))
 
     try:
         started = adb_run(["start-server"], timeout=25)
     except AdbCommandError as exc:
-        return CheckResult(False, exc.code, "Не удалось запустить ADB", str(exc))
+        return CheckResult(False, exc.code, t("diag.adb_start_title"), str(exc))
 
     if started.returncode != 0:
         details = (started.stderr or started.stdout or "").strip()
         return CheckResult(
-            False, "adb_server_failed", "Не удалось запустить ADB",
-            "ADB-сервер не стартовал. Скорее всего, мешает другой процесс adb.exe "
-            "или антивирус.\n\n" + details[-500:],
+            False, "adb_server_failed", t("diag.adb_start_title"),
+            t("diag.server_failed_message", details=details[-500:]),
         )
 
     try:
         result = adb_run(["devices", "-l"], timeout=12)
     except AdbCommandError as exc:
-        return CheckResult(False, exc.code, "ADB не отвечает", str(exc))
+        return CheckResult(False, exc.code, t("diag.no_response_title"), str(exc))
 
     devices = parse_devices(result.stdout)
     ready = [device for device in devices if device.state == "device"]
 
     if not ready:
         if not devices:
-            return CheckResult(
-                False, "no_device", "Телефон не подключён",
-                "Подключите Android-телефон USB-кабелем (не только к зарядке).\n\n"
-                "Как включить отладку по USB:\n"
-                "1. Настройки → О телефоне → 7 раз нажмите на «Номер сборки».\n"
-                "2. Настройки → Система / Для разработчиков → включите «Отладка по USB».\n"
-                "3. Разблокируйте телефон и подтвердите запрос «Разрешить отладку с этого компьютера?».\n"
-                "4. Проверьте подключение снова.",
-            )
+            return CheckResult(False, "no_device", t("diag.no_device_title"), t("diag.no_device_message"))
 
         states = {device.state for device in devices}
         if "unauthorized" in states:
             return CheckResult(
-                False, "unauthorized", "Телефон не разрешил отладку",
-                "На экране телефона должно появиться окно «Разрешить отладку по USB?».\n"
-                "Поставьте галочку «Всегда разрешать с этого компьютера» и нажмите «Разрешить».\n\n"
-                "Если окна нет:\n"
-                "• выключите и снова включите «Отладка по USB»;\n"
-                "• переподключите USB-кабель;\n"
-                "• в «Для разработчиков» нажмите «Отозвать разрешения на отладку» и подключите кабель заново.",
+                False, "unauthorized", t("diag.unauthorized_title"), t("diag.unauthorized_message")
             )
         if "offline" in states:
-            return CheckResult(
-                False, "offline", "Телефон в состоянии offline",
-                "ADB видит телефон, но не может с ним связаться.\n"
-                "Разблокируйте телефон, переподключите USB-кабель и выключите/включите "
-                "«Отладка по USB». При необходимости перезагрузите телефон.",
-            )
+            return CheckResult(False, "offline", t("diag.offline_title"), t("diag.offline_message"))
         if "no" in states:
             return CheckResult(
-                False, "no_permissions", "Нет доступа к ADB",
-                "На телефоне отклонили запрос отладки или не установлен драйвер ADB.\n"
-                "Отзовите разрешения на отладку, переподключите кабель и снова нажмите «Разрешить».",
+                False, "no_permissions", t("diag.no_permissions_title"), t("diag.no_permissions_message")
             )
         return CheckResult(
-            False, "device_not_ready", "Телефон пока не готов",
-            "Состояние устройства: " + ", ".join(sorted(states)) + ".\n"
-            "Подождите загрузку телефона или переподключите USB-кабель.",
+            False, "device_not_ready", t("diag.device_not_ready_title"),
+            t("diag.device_not_ready_message", states=", ".join(sorted(states))),
         )
 
     chosen = ready[0]
     # Позволяет pure-python-adb выбрать именно это устройство, если их несколько.
     os.environ["ANDROID_SERIAL"] = chosen.serial
     return CheckResult(
-        True, "ok", "Телефон подключён",
-        f"Устройство {chosen.serial} авторизовано и готово к работе.",
+        True, "ok", t("diag.connected_title"), t("diag.connected_message", serial=chosen.serial),
         chosen.serial,
     )
 
@@ -165,29 +134,25 @@ def check_screen_awake(serial: str) -> CheckResult:
     try:
         power = adb_run(["shell", "dumpsys", "power"], serial=serial, timeout=15).stdout
     except AdbCommandError as exc:
-        return CheckResult(False, exc.code, "Нет связи с телефоном", str(exc))
+        return CheckResult(False, exc.code, t("diag.no_phone_title"), str(exc))
 
     awake = "mWakefulness=Awake" in power or "mScreenOn=true" in power or "Display Power: state=ON" in power
     asleep = "mWakefulness=Asleep" in power or "mWakefulness=Dozing" in power or "Display Power: state=OFF" in power
     if awake or not asleep:
-        return CheckResult(True, "awake", "Экран включён", "Экран телефона активен.")
-    return CheckResult(
-        False, "screen_off", "Экран телефона выключен",
-        "Разблокируйте телефон и оставьте экран включённым. Во время фарма не давайте экрану гаснуть.",
-    )
+        return CheckResult(True, "awake", t("diag.screen_awake_title"), t("diag.screen_awake_message"))
+    return CheckResult(False, "screen_off", t("diag.screen_off_title"), t("diag.screen_off_message"))
 
 
 def check_app_installed(serial: str) -> CheckResult:
     try:
         result = adb_run(["shell", "pm", "list", "packages", PACKAGE], serial=serial, timeout=15)
     except AdbCommandError as exc:
-        return CheckResult(False, exc.code, "Нет связи с телефоном", str(exc))
+        return CheckResult(False, exc.code, t("diag.no_phone_title"), str(exc))
     if PACKAGE in result.stdout:
-        return CheckResult(True, "app_installed", "Игра установлена", "Exponential Idle установлена.")
+        return CheckResult(True, "app_installed", t("diag.app_installed_title"), t("diag.app_installed_message"))
     return CheckResult(
-        False, "app_missing", "Exponential Idle не установлена",
-        f"На телефоне не найдена игра {PACKAGE}.\n"
-        "Установите Exponential Idle из Google Play и откройте её хотя бы один раз.",
+        False, "app_missing", t("diag.app_missing_title"),
+        t("diag.app_missing_message", package=PACKAGE),
     )
 
 
@@ -195,18 +160,15 @@ def check_app_in_foreground(serial: str) -> CheckResult:
     try:
         result = adb_run(["shell", "dumpsys", "window"], serial=serial, timeout=15)
     except AdbCommandError as exc:
-        return CheckResult(False, exc.code, "Нет связи с телефоном", str(exc))
+        return CheckResult(False, exc.code, t("diag.no_phone_title"), str(exc))
     text = result.stdout or ""
     # Если не удалось определить фокус — не мешаем пользователю, решит проверка поля.
     focus_lines = [line for line in text.splitlines() if "mCurrentFocus" in line or "mFocusedApp" in line]
     if focus_lines and PACKAGE not in "\n".join(focus_lines):
         return CheckResult(
-            False, "game_not_foreground", "Exponential Idle не открыта",
-            "На телефоне откройте Exponential Idle и войдите в мини-игру:\n"
-            "Награды (иконка подарка) → «Играть в векторную головоломку».\n\n"
-            "Или нажмите кнопку «Открыть игру» в этом окне, а затем выберите головоломку.",
+            False, "game_not_foreground", t("diag.game_foreground_title"), t("diag.game_foreground_message")
         )
-    return CheckResult(True, "foreground", "Игра открыта", "Exponential Idle на переднем плане.")
+    return CheckResult(True, "foreground", t("diag.foreground_title"), t("diag.foreground_message"))
 
 
 def launch_game(serial: str) -> CheckResult:
@@ -216,11 +178,9 @@ def launch_game(serial: str) -> CheckResult:
             serial=serial, timeout=20,
         )
     except AdbCommandError as exc:
-        return CheckResult(False, exc.code, "Не удалось открыть игру", str(exc))
+        return CheckResult(False, exc.code, t("diag.launch_failed_title"), str(exc))
     if result.returncode != 0 or "No activities found" in (result.stdout + result.stderr):
         return CheckResult(
-            False, "launch_failed", "Не удалось открыть игру",
-            "Exponential Idle не запустилась. Откройте её вручную с телефона.",
+            False, "launch_failed", t("diag.launch_failed_title"), t("diag.launch_failed_message")
         )
-    return CheckResult(True, "launched", "Игра запущена",
-                       "Exponential Idle открыта. Выберите векторную головоломку на телефоне.")
+    return CheckResult(True, "launched", t("diag.launched_title"), t("diag.launched_message"))

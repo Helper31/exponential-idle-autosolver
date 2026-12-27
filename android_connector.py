@@ -10,6 +10,8 @@ import cv2
 import numpy as np
 from ppadb.client import Client as AdbClient
 
+from i18n import t
+
 _client = None
 _device = None
 
@@ -29,10 +31,7 @@ def get_device():
             _client = AdbClient(host="127.0.0.1", port=5037)
         devices = _client.devices()
         if not devices:
-            raise RuntimeError(
-                "Android-устройство не найдено. Подключите телефон по USB, "
-                "включите отладку по USB и проверьте `adb devices`."
-            )
+            raise RuntimeError(t("connector.device_not_found"))
         wanted = os.environ.get("ANDROID_SERIAL")
         if wanted:
             for candidate in devices:
@@ -40,7 +39,7 @@ def get_device():
                     _device = candidate
                     break
             if _device is None:
-                raise RuntimeError(f"Устройство {wanted} не найдено. Переподключите кабель USB.")
+                raise RuntimeError(t("connector.device_disconnected", serial=wanted))
         else:
             _device = devices[0]
     return _device
@@ -51,7 +50,7 @@ def get_screenshot_cv() -> np.ndarray:
     img_array = np.frombuffer(raw, np.uint8)
     image = cv2.imdecode(img_array, cv2.IMREAD_COLOR)
     if image is None:
-        raise RuntimeError("Не удалось декодировать скриншот с устройства.")
+        raise RuntimeError(t("connector.bad_screenshot"))
     return image
 
 
